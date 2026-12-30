@@ -131,3 +131,38 @@ test "input file preserves multi-page input" {
 
     try expectInputFile(bytes);
 }
+
+test "a failed partial write closes the anonymous input file" {
+    const Fault = struct {
+        opened: ?Io.File = null,
+        retry_offset: ?u64 = null,
+        closed: bool = false,
+
+        fn write(ctx: ?*anyopaque, file: Io.File, _: []const u8, data: []const []const u8, _: usize, offset: u64) Io.File.WritePositionalError!usize {
+            const self: *@This() = @ptrCast(@alignCast(ctx.?));
+            if (self.opened == null) {
+                self.opened = file;
+                // Commit a real prefix, then fail when the caller retries the rest.
+                return file.writePositional(std.testing.io, &.{data[0][0..1]}, offset);
+            }
+            self.retry_offset = offset;
+            return error.NoSpaceLeft;
+        }
+
+        fn close(ctx: ?*anyopaque, files: []const Io.File) void {
+            const self: *@This() = @ptrCast(@alignCast(ctx.?));
+            for (files) |file| {
+                if (file.handle == self.opened.?.handle) self.closed = true;
+                file.close(std.testing.io);
+            }
+        }
+    };
+    var fault: Fault = .{};
+    var vtable = std.testing.io.vtable.*;
+    vtable.fileWritePositional = Fault.write;
+    vtable.fileClose = Fault.close;
+    const io: Io = .{ .vtable = &vtable, .userdata = &fault };
+    try std.testing.expectError(error.NoSpaceLeft, createInputFile(io, "{}"));
+    try std.testing.expectEqual(@as(?u64, 1), fault.retry_offset);
+    try std.testing.expect(fault.closed);
+}
