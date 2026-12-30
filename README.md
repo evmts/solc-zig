@@ -122,6 +122,12 @@ defer allocator.free(result);
 
 ## Verify the checkout
 
+The unit tests run offline. They use an executable test fixture in the
+temporary directory to check version banners, subprocess failures, argument
+order, exact source bytes and recovery after a truncated reply. They need
+`/bin/sh`, `/bin/chmod`, `cat`, `dirname` and `cmp`. The CLI checks below
+also require the real compiler installed in the getting started steps.
+
 ```sh
 zig fmt --check build.zig build.zig.zon src tests examples
 zig build test --summary all

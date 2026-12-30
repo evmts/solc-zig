@@ -28,7 +28,7 @@ const Edits = struct {
     result: std.ArrayList(u8) = .empty,
 
     fn replace(self: *Edits, a: std.mem.Allocator, at: usize, edit: Edit) !void {
-        if (at < self.from or !std.mem.startsWith(u8, self.original[at..], edit.old))
+        if (at < self.from or at > self.original.len or !std.mem.startsWith(u8, self.original[at..], edit.old))
             return error.InvalidCompilerOutput;
         try self.result.appendSlice(a, self.original[self.from..at]);
         try self.result.appendSlice(a, edit.new);
@@ -102,4 +102,18 @@ fn scan(a: std.mem.Allocator, input: Text) !?[]u8 {
     if (edits.from == 0) return null;
     try edits.result.appendSlice(a, input[edits.from..]);
     return try edits.result.toOwnedSlice(a);
+}
+
+test "reject overlapping or mismatched edits without advancing the cursor" {
+    const t = std.testing;
+    var edits = Edits{ .original = "ab ab" };
+    defer edits.result.deinit(t.allocator);
+    const edit = Edit{ .old = "ab", .new = "x", .offset = 0 };
+    try edits.replace(t.allocator, 0, edit);
+    for ([_]usize{ 0, 2, 4, 5, 6 }) |at|
+        try t.expectError(error.InvalidCompilerOutput, edits.replace(t.allocator, at, edit));
+    try t.expectEqual(2, edits.from);
+    try t.expectEqualStrings("x", edits.result.items);
+    try edits.replace(t.allocator, 3, edit);
+    try t.expectEqualStrings("x x", edits.result.items);
 }

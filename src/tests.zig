@@ -143,3 +143,64 @@ test "inconsistent versions of the same message fail as a unit" {
     ;
     try t.expectError(error.InvalidCompilerOutput, diagnostics.rewrite(t.allocator, invalid));
 }
+
+// The version check and the real request are separate process invocations.
+// The probe verifies both the option order and the exact input bytes.
+const probe =
+    \\#!/bin/sh
+    \\set -eu
+    \\cd "$(dirname "$0")"
+    \\if [ "$#" -eq 1 ] && [ "$1" = "--version" ]; then
+    \\  echo 'solc, the solidity compiler commandline interface'
+    \\  printf 'Version: %s\n' '0.8.39+commit.ce47f2c8.Linux.g++'
+    \\  if [ -e warning ]; then echo warning >&2; fi
+    \\  if [ -e failure ]; then exit 1; fi
+    \\  exit 0
+    \\fi
+    \\test "$#" = 2
+    \\test "$1" = '--no-import-callback'
+    \\test "$2" = '--standard-json'
+    \\cmp request -
+    \\cat response
+    \\
+;
+
+fn installProbe(dir: std.Io.Dir) ![:0]u8 {
+    try dir.writeFile(t.io, .{ .sub_path = "solc", .data = probe });
+    const path = try dir.realPathFileAlloc(t.io, "solc", t.allocator);
+    errdefer t.allocator.free(path);
+    const mode = try std.process.run(t.allocator, t.io, .{ .argv = &.{ "/bin/chmod", "700", path } });
+    defer t.allocator.free(mode.stdout);
+    defer t.allocator.free(mode.stderr);
+    try t.expect(mode.term.success());
+    return path;
+}
+
+test "a correct banner cannot hide a failed version probe or unexpected stderr" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try installProbe(tmp.dir);
+    defer t.allocator.free(path);
+    for ([_]Text{ "warning", "failure" }) |flag| {
+        try tmp.dir.writeFile(t.io, .{ .sub_path = flag, .data = "" });
+        try t.expectError(error.WrongCompiler, solc.checkVersion(t.allocator, t.io, path));
+        try tmp.dir.deleteFile(t.io, flag);
+        try solc.checkVersion(t.allocator, t.io, path);
+    }
+}
+
+test "after a valid version probe, reject invalid compiler output and recover" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try installProbe(tmp.dir);
+    defer t.allocator.free(path);
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "request", .data = request });
+    for ([_]solc.Messages{ .native, .solc_js }) |mode| {
+        try tmp.dir.writeFile(t.io, .{ .sub_path = "response", .data = "truncated" });
+        try t.expectError(error.InvalidCompilerOutput, solc.compile(t.allocator, t.io, path, request, mode));
+        try tmp.dir.writeFile(t.io, .{ .sub_path = "response", .data = "{\"sources\":{}}\r\n" });
+        const output = try solc.compile(t.allocator, t.io, path, request, mode);
+        defer t.allocator.free(output);
+        try t.expectEqualStrings("{\"sources\":{}}", output);
+    }
+}
